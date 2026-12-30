@@ -30,6 +30,7 @@ export function criarLivro(d, dia = hoje()) {
     nota: nota(d.nota), resenha: String(d.resenha || ''), criado: d.criado || dia,
     inicio: d.inicio || (status === 'lendo' ? dia : null), fim: status === 'lido' ? (d.fim || null) : null,
     registros: Array.isArray(d.registros) ? d.registros : [],
+    ...(corValida(d.cor) ? { cor: d.cor, corManual: !!d.corManual } : {}),
   };
 }
 
@@ -85,4 +86,68 @@ export function juntarCopia(atual, copia) {
 export function lombada(l) {
   let h = 0; for (const c of l.titulo + l.autor) h = (h * 31 + c.codePointAt(0)) >>> 0;
   return { cor: h % 7, altura: 100 + (h >>> 4) % 21, largura: Math.round(Math.max(26, Math.min(42, 22 + (l.paginas || 250) / 30))) };
+}
+
+// ---------- nuvem ----------
+// Marca o que mudou (mod = hora da mudança) e guarda o rastro do que foi apagado.
+export function marcar(antes, novo, agora = Date.now()) {
+  const velhos = new Map(antes.livros.map(l => [l.id, l])), apagados = { ...(novo.apagados || {}) };
+  const livros = novo.livros.map(l => {
+    const v = velhos.get(l.id); velhos.delete(l.id);
+    if (v === l) return l;
+    const mod = Math.max(agora, (v?.mod || 0) + 1, (apagados[l.id] || 0) + 1);
+    delete apagados[l.id];
+    return { ...l, mod };
+  });
+  for (const [id, v] of velhos) apagados[id] = Math.max(agora, (v.mod || 0) + 1);
+  const metasMod = novo.metas === antes.metas ? antes.metasMod || 0 : Math.max(agora, (antes.metasMod || 0) + 1);
+  return { ...novo, livros, apagados, metasMod };
+}
+
+// Traz da nuvem só o que é mais novo. O que mudou aqui depois continua valendo.
+export function mesclar(S, linhas, ajuste) {
+  const mapa = new Map(S.livros.map(l => [l.id, l])), apagados = { ...(S.apagados || {}) };
+  for (const r of linhas) {
+    const aqui = mapa.has(r.id) ? mapa.get(r.id).mod || 1 : apagados[r.id] || 0;
+    if (r.mod <= aqui) continue;
+    if (r.apagado) { mapa.delete(r.id); apagados[r.id] = r.mod; }
+    else if (r.dados) { mapa.set(r.id, { ...criarLivro({ ...r.dados, id: r.id }), mod: r.mod }); delete apagados[r.id]; }
+  }
+  const n = { ...S, livros: [...mapa.values()], apagados };
+  if (ajuste && ajuste.mod > (S.metasMod || 0)) {
+    // primeira vez neste aparelho: junta as metas em vez de trocar
+    n.metas = S.metasMod ? ajuste.metas : { ...S.metas, ...ajuste.metas }; n.metasMod = ajuste.mod;
+  }
+  return n;
+}
+
+// O que falta subir, comparando com a lista {id: mod} da nuvem.
+export function pendentes(S, indice) {
+  return [
+    ...S.livros.filter(l => (l.mod || 1) > (indice[l.id] || 0)).map(({ mod, ...dados }) => ({ id: dados.id, mod: mod || 1, apagado: false, dados })),
+    ...Object.entries(S.apagados || {}).filter(([id, mod]) => mod > (indice[id] || 0)).map(([id, mod]) => ({ id, mod, apagado: true, dados: null })),
+  ];
+}
+
+// ---------- cor da lombada ----------
+const rgb = h => [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16));
+export const corValida = c => /^#[0-9a-f]{6}$/i.test(c || '');
+export const clara = c => { const [r, g, b] = rgb(c); return .299 * r + .587 * g + .114 * b > 150; };
+// A cor que mais marca a capa: junta tons parecidos e dá mais peso às cores vivas que ao branco, cinza e preto.
+export function corDaCapa(px) {
+  const g = {};
+  for (let i = 0; i < px.length; i += 4) {
+    if (px[i + 3] < 200) continue;
+    const [r, v, b] = [px[i], px[i + 1], px[i + 2]], mx = Math.max(r, v, b), mn = Math.min(r, v, b), viva = mx ? (mx - mn) / mx * (mx / 255) : 0;
+    const k = (r >> 5) + ',' + (v >> 5) + ',' + (b >> 5), c = g[k] ||= [0, 0, 0, 0, 0];
+    c[0] += r; c[1] += v; c[2] += b; c[3]++; c[4] += .25 + viva * 1.5;
+  }
+  const m = Object.values(g).sort((a, b) => b[4] - a[4])[0];
+  return m ? '#' + m.slice(0, 3).map(s => Math.round(s / m[3]).toString(16).padStart(2, '0')).join('') : '';
+}
+
+// Reações sugeridas para a imagem: as mais marcadas do livro, até 9
+export function maisSentidas(l) {
+  const c = {}; l.registros.forEach(r => r.reacoes.forEach(n => { c[n] = (c[n] || 0) + 1; }));
+  return Object.keys(c).sort((a, b) => c[b] - c[a]).slice(0, MAX_REACOES);
 }
